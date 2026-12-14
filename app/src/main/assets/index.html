@@ -1,8 +1,255 @@
-<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><meta charset="utf-8"><title>Fighter Radar</title><style>
-*{box-sizing:border-box}body{margin:0;background:#030907;color:#78ffb1;font:14px monospace}header{padding:12px;background:#08150f;display:flex;justify-content:space-between}main{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;padding:10px}canvas{width:min(90vw,65vh);height:auto;background:#03130c;border:1px solid #398b60;border-radius:50%}.panel{min-width:180px;padding:12px;border:1px solid #286d4c;background:#07130e}button{padding:12px;background:#102b1e;color:#78ffb1;border:1px solid #48b879;margin:5px}h3{font-size:12px}b{font-size:22px}</style></head><body><header><b>FIGHTER RADAR</b><span id="status">NOT CONNECTED</span></header><main><canvas id="c" width="600" height="600"></canvas><section class="panel"><h3>ANGLE</h3><b id="a">000</b><h3>DISTANCE</h3><b id="d">---</b><h3>CONTACT</h3><b id="hit">NONE</b><p><button onclick="connect()">CONNECT HC-05</button><button onclick="disconnect()">DISCONNECT</button></p></section></main><script>
-let c=document.getElementById('c'),x=c.getContext('2d'),angle=0,pts=[];
-function setConnection(ok,s){status.textContent=s;status.style.color=ok?'#78ffb1':'#ffc66d'}
-function connect(){if(window.AndroidBridge)AndroidBridge.connect();else setConnection(false,'OPEN IN APP')}
-function disconnect(){if(window.AndroidBridge)AndroidBridge.disconnect()}
-function receiveSerialLine(line){let p=String(line).trim().split(',');if(p.length!==3||p[0]!=='RADAR')return;let a=+p[1],d=+p[2];if(!Number.isFinite(a)||!Number.isFinite(d)||a<0||a>360||d< -1)return;angle=a;document.getElementById('a').textContent=a+'°';if(d>=0){pts.push({a,d,t:Date.now()});document.getElementById('d').textContent=d+' cm';document.getElementById('hit').textContent='DETECTED'}else{document.getElementById('d').textContent='---';document.getElementById('hit').textContent='NO ECHO'}}
-function draw(){x.clearRect(0,0,600,600);x.save();x.translate(300,300);x.strokeStyle='#176b45';for(let r=75;r<=300;r+=75){x.beginPath();x.arc(0,0,r,0,7);x.stroke()}for(let a=0;a<360;a+=30){let q=a*Math.PI/180;x.beginPath();x.moveTo(0,0);x.lineTo(Math.sin(q)*300,-Math.cos(q)*300);x.stroke()}let q=angle*Math.PI/180;x.strokeStyle='#8affbb';x.lineWidth=3;x.beginPath();x.moveTo(0,0);x.lineTo(Math.sin(q)*300,-Math.cos(q)*300);x.stroke();pts=pts.filter(p=>Date.now()-p.t<9000);for(let p of pts){let z=p.a*Math.PI/180,r=Math.min(p.d/200,1)*280;x.fillStyle='#ff514f';x.beginPath();x.arc(Math.sin(z)*r,-Math.cos(z)*r,6,0,7);x.fill()}x.restore();requestAnimationFrame(draw)}draw();</script></body></html>
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Fighter Radar</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+  margin:0;background:#020906;color:#78ffad;
+  font-family:monospace;text-align:center
+}
+header{
+  padding:14px;background:#07170e;
+  border-bottom:1px solid #28774b;
+  font-size:20px;font-weight:bold
+}
+#status{font-size:12px;color:#ffc66d;margin-top:6px}
+main{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;padding:12px}
+canvas{
+  width:min(92vw,65vh);height:auto;
+  background:#03130b;border:1px solid #398b60;border-radius:50%
+}
+.panel{
+  width:min(92vw,300px);padding:14px;
+  border:1px solid #286d4c;background:#07130e
+}
+h3{font-size:12px;color:#65b98a;margin-bottom:4px}
+.value{font-size:26px;color:#a1ffc1}
+button{
+  padding:12px;margin:5px;background:#102b1e;
+  color:#78ffb1;border:1px solid #48b879;
+  font-weight:bold
+}
+#hit{font-size:20px;color:#78ffad}
+</style>
+</head>
+
+<body>
+<header>
+  FIGHTER RADAR
+  <div id="status">NOT CONNECTED</div>
+</header>
+
+<main>
+  <canvas id="radar" width="600" height="600"></canvas>
+
+  <section class="panel">
+    <h3>ANGLE</h3>
+    <div class="value" id="angle">000°</div>
+
+    <h3>DISTANCE</h3>
+    <div class="value" id="distance">---</div>
+
+    <h3>CONTACT</h3>
+    <div id="hit">NO TARGET</div>
+
+    <button onclick="connect()">CONNECT HC-05</button>
+    <button onclick="disconnect()">DISCONNECT</button>
+    <button onclick="testSound()">TEST ALARM</button>
+    <button onclick="toggleSound()" id="soundButton">SOUND: ON</button>
+  </section>
+</main>
+
+<script>
+const canvas=document.getElementById("radar");
+const ctx=canvas.getContext("2d");
+
+let angle=0;
+let targets={};
+let audio=null;
+let soundEnabled=true;
+let lastBeep=0;
+let lastDetection=0;
+
+function setStatus(message,ok){
+  const el=document.getElementById("status");
+  el.textContent=message;
+  el.style.color=ok?"#78ffad":"#ffc66d";
+}
+
+function unlockSound(){
+  try{
+    const AudioContext=window.AudioContext||window.webkitAudioContext;
+    if(!AudioContext)return;
+    if(!audio)audio=new AudioContext();
+    if(audio.state==="suspended")audio.resume();
+  }catch(e){}
+}
+
+function beep(){
+  if(!soundEnabled)return;
+  if(!audio)return;
+  if(audio.state!=="running")return;
+
+  const now=Date.now();
+  if(now-lastBeep<800)return;
+  lastBeep=now;
+
+  try{
+    const oscillator=audio.createOscillator();
+    const gain=audio.createGain();
+
+    oscillator.type="square";
+    oscillator.frequency.value=950;
+    gain.gain.setValueAtTime(0.16,audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,audio.currentTime+0.16
+    );
+
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+    oscillator.start();
+    oscillator.stop(audio.currentTime+0.17);
+  }catch(e){}
+}
+
+function testSound(){
+  unlockSound();
+  setTimeout(beep,150);
+}
+
+function toggleSound(){
+  soundEnabled=!soundEnabled;
+  document.getElementById("soundButton").textContent=
+    soundEnabled?"SOUND: ON":"SOUND: OFF";
+  if(soundEnabled)testSound();
+}
+
+function connect(){
+  unlockSound();
+  if(window.AndroidBridge){
+    AndroidBridge.connect();
+    setStatus("CONNECTING...",false);
+  }else{
+    setStatus("OPEN IN ANDROID APP",false);
+  }
+}
+
+function disconnect(){
+  if(window.AndroidBridge)AndroidBridge.disconnect();
+  setStatus("DISCONNECTED",false);
+}
+
+function receiveSerialLine(line){
+  const parts=String(line).trim().split(",");
+  if(parts.length!==3||parts[0]!=="RADAR")return;
+
+  const a=Number(parts[1]);
+  const d=Number(parts[2]);
+
+  if(!Number.isFinite(a)||!Number.isFinite(d))return;
+  if(a<0||a>360||d< -1)return;
+
+  angle=a;
+  document.getElementById("angle").textContent=a+"°";
+
+  const key=String(Math.round(a/2)*2);
+
+  if(d>0){
+    targets[key]={a:a,d:d,t:Date.now()};
+    lastDetection=Date.now();
+
+    document.getElementById("distance").textContent=d+" cm";
+    document.getElementById("hit").textContent="TARGET DETECTED";
+    document.getElementById("hit").style.color="#ff514f";
+
+    beep();
+  }else{
+    delete targets[key];
+
+    if(Date.now()-lastDetection>400){
+      document.getElementById("distance").textContent="---";
+      document.getElementById("hit").textContent="NO TARGET";
+      document.getElementById("hit").style.color="#78ffad";
+    }
+  }
+}
+
+function draw(){
+  const now=Date.now();
+
+  ctx.clearRect(0,0,600,600);
+  ctx.save();
+  ctx.translate(300,300);
+
+  // Radar rings
+  ctx.strokeStyle="#176b45";
+  ctx.lineWidth=1;
+
+  for(let r=75;r<=300;r+=75){
+    ctx.beginPath();
+    ctx.arc(0,0,r,0,Math.PI*2);
+    ctx.stroke();
+  }
+
+  // Radar grid
+  for(let a=0;a<360;a+=30){
+    const q=a*Math.PI/180;
+    ctx.beginPath();
+    ctx.moveTo(0,0);
+    ctx.lineTo(Math.sin(q)*300,-Math.cos(q)*300);
+    ctx.stroke();
+  }
+
+  // Sweep line
+  const q=angle*Math.PI/180;
+  ctx.strokeStyle="#8affbb";
+  ctx.lineWidth=3;
+  ctx.beginPath();
+  ctx.moveTo(0,0);
+  ctx.lineTo(Math.sin(q)*300,-Math.cos(q)*300);
+  ctx.stroke();
+
+  // Targets: red while active, then disappear quickly
+  for(const key in targets){
+    const p=targets[key];
+    const age=now-p.t;
+
+    if(age>1200){
+      delete targets[key];
+      continue;
+    }
+
+    const z=p.a*Math.PI/180;
+    const radius=Math.min(p.d/200,1)*280;
+
+    ctx.globalAlpha=1-age/1200;
+    ctx.fillStyle="#ff3030";
+    ctx.shadowColor="#ff3030";
+    ctx.shadowBlur=16;
+
+    ctx.beginPath();
+    ctx.arc(
+      Math.sin(z)*radius,
+      -Math.cos(z)*radius,
+      7,0,Math.PI*2
+    );
+    ctx.fill();
+  }
+
+  ctx.globalAlpha=1;
+  ctx.shadowBlur=0;
+  ctx.restore();
+
+  requestAnimationFrame(draw);
+}
+
+draw();
+</script>
+</body>
+  </html>
+  
